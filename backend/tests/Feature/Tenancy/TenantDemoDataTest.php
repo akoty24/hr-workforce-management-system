@@ -2,11 +2,13 @@
 
 namespace Tests\Feature\Tenancy;
 
+use App\Models\Attendance;
 use App\Models\Employee;
 use App\Models\LeaveRequest;
 use App\Models\Salary;
 use App\Models\User;
 use App\Tenancy\Actions\InstallTenant;
+use App\Tenancy\TenantContext;
 use Illuminate\Support\Facades\Hash;
 use Tests\Concerns\RefreshTestDatabase;
 use Tests\TestCase;
@@ -28,6 +30,9 @@ class TenantDemoDataTest extends TestCase
             $this->assertSame(9, Employee::query()->count());
             $this->assertSame(8, Salary::query()->count());
             $this->assertSame(4, LeaveRequest::query()->count());
+            // Two weeks of attendance at least, with one forgotten check-out.
+            $this->assertGreaterThan(30, Attendance::query()->count());
+            $this->assertSame(1, Attendance::query()->whereNull('check_out_at')->whereDate('date', '<', now('Africa/Cairo')->toDateString())->count());
             $this->assertTrue(Hash::check('elnadyPassword123', User::query()->where('email', 'hr@demo.test')->value('password')));
             // The company's own admin is untouched.
             $this->assertTrue(Hash::check('OwnerPassword123', $admin->fresh()->password));
@@ -45,6 +50,6 @@ class TenantDemoDataTest extends TestCase
 
     private function asTenant($tenant, callable $callback): mixed
     {
-        return app(\App\Tenancy\TenantContext::class)->run($tenant, $callback);
+        return app(TenantContext::class)->run($tenant, $callback);
     }
 }

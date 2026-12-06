@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Dashboard\WorkforceOverview;
 use App\Http\Resources\LeaveRequestResource;
 use App\Leave\LeaveService;
 use App\Models\Department;
@@ -21,7 +22,7 @@ class DashboardController
 {
     private const RELATIONS = ['employee', 'leaveType', 'decider'];
 
-    public function __invoke(Request $request, LeaveService $leave): JsonResponse
+    public function __invoke(Request $request, LeaveService $leave, WorkforceOverview $workforce): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
@@ -43,6 +44,7 @@ class DashboardController
                 'pending_requests' => LeaveRequestResource::collection($pending),
                 'on_leave_today' => LeaveRequestResource::collection($onLeaveToday),
                 'upcoming_holidays' => $this->upcomingHolidays(),
+                'workforce' => $workforce->build(),
             ]]);
         }
 

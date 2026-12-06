@@ -2,7 +2,9 @@
 
 namespace App\Demo;
 
+use App\Attendance\AttendanceService;
 use App\Leave\LeaveService;
+use App\Models\Attendance;
 use App\Models\Department;
 use App\Models\Employee;
 use App\Models\EmployeeStatus;
@@ -13,13 +15,15 @@ use App\Models\Salary;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Models\UserRole;
+use App\Settings\CompanySettings;
 use App\Tenancy\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Sample data for trying the system: departments, nine employees, a login for
- * each role, leave types and requests, public holidays and salaries.
+ * each role, leave types and requests, public holidays, salaries and
+ * attendance for the current month.
  * Used by the local demo seeder and by `tenant:demo-data` for a real company.
  */
 final class DemoData
@@ -39,6 +43,8 @@ final class DemoData
     public function __construct(
         private readonly TenantContext $context,
         private readonly LeaveService $leave,
+        private readonly AttendanceService $attendance,
+        private readonly CompanySettings $settings,
     ) {}
 
     /** True when the company already has employees (demo data is then skipped). */
@@ -143,7 +149,96 @@ final class DemoData
             $rejected = $this->leave->submit($employees['EMP-005'], $annual, $nextWeek->addWeeks(3), $nextWeek->addWeeks(3)->addDays(4), 'Conference');
             $this->leave->decide($rejected, $decider, LeaveStatus::Rejected, 'End-of-quarter sales push; please pick another week.');
 
+            $this->attendance($employees, ['EMP-002' => [$today->subDay()->toDateString(), $today->addDays(2)->toDateString()]]);
+
             return $logins;
         }));
+    }
+
+    /**
+     * Check-ins and check-outs for the working days of this month (at least
+     * the last two weeks) up to now, so the dashboard, attendance and payroll
+     * have something real to show: mostly on time, some late arrivals, a few
+     * absences, overtime, one forgotten check-out, and today's live state.
+     * The pattern is derived from a hash, so it is stable and not random.
+     *
+     * @param  array<string, Employee>  $employees
+     * @param  array<string, array{string, string}>  $onLeave  code => [from, to]
+     */
+    private function attendance(array $employees, array $onLeave): void
+    {
+        $settings = $this->settings->all();
+        $now = $this->attendance->now();
+        $today = $now->startOfDay();
+        $from = $today->startOfMonth()->min($today->subDays(14));
+        $holidays = Holiday::datesBetween($from, $today);
+
+        // The last working day before today: one employee forgets to check out.
+        $forgotOn = null;
+        for ($day = $today->subDay(); $day->gte($from); $day = $day->subDay()) {
+            if ($this->isWorkingDay($day, $holidays)) {
+                $forgotOn = $day->toDateString();
+                break;
+            }
+        }
+
+        for ($day = $from; $day->lte($today); $day = $day->addDay()) {
+            if (! $this->isWorkingDay($day, $holidays)) {
+                continue;
+            }
+            $date = $day->toDateString();
+            $start = $day->setTimeFromTimeString($settings['work_start']);
+            $end = $day->setTimeFromTimeString($settings['work_end']);
+
+            foreach ($employees as $code => $employee) {
+                if ($employee->status !== EmployeeStatus::Active
+                    || ($employee->hire_date && $employee->hire_date->toDateString() > $date)) {
+                    continue;
+                }
+                if (isset($onLeave[$code]) && $date >= $onLeave[$code][0] && $date <= $onLeave[$code][1]) {
+                    continue;
+                }
+
+                $forgets = $code === 'EMP-005' && $date === $forgotOn;
+                $h = crc32("{$code}|{$date}") % 100;
+                if ($forgets && $h < 6) {
+                    $h += 50; // the forgotten check-out needs a check-in
+                }
+                if ($h < 6) {
+                    continue; // absent
+                }
+
+                $in = $h < 18
+                    ? $start->addMinutes(20 + $h % 40)          // late, beyond the grace period
+                    : $start->subMinutes(20)->addMinutes($h % 30); // on time (up to 09:09)
+                $out = $h % 5 === 0
+                    ? $end->addMinutes(60 + $h % 90)            // overtime
+                    : $end->subMinutes(5)->addMinutes($h % 15);
+
+                if ($in->gt($now)) {
+                    continue; // not arrived yet today
+                }
+                $checkedOut = $out->lte($now) && ! $forgets;
+
+                Attendance::create([
+                    'employee_id' => $employee->id,
+                    'date' => $date,
+                    'check_in_at' => $in->utc(),
+                    'check_out_at' => $checkedOut ? $out->utc() : null,
+                    'late_minutes' => $this->attendance->lateMinutes($in),
+                    'worked_minutes' => $checkedOut ? (int) $in->diffInMinutes($out) : null,
+                    'note' => 'Demo',
+                ]);
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, true>  $holidays
+     */
+    private function isWorkingDay(CarbonImmutable $day, array $holidays): bool
+    {
+        return ! in_array($day->dayOfWeekIso, config('hr.weekend_days', []), true)
+            && ! isset($holidays[$day->toDateString()]);
     }
 }

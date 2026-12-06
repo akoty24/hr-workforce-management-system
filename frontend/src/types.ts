@@ -202,6 +202,7 @@ export type Dashboard =
       pending_requests: LeaveRequest[]
       on_leave_today: LeaveRequest[]
       upcoming_holidays: UpcomingHoliday[]
+      workforce: Workforce
     }
   | {
       role: 'employee' | 'team_leader'
@@ -371,4 +372,69 @@ export interface EmployeeDocument {
   status: 'valid' | 'expiring' | 'expired'
   created_at: string | null
   employee?: { id: string; full_name: string }
+}
+
+export type WorkforcePerson = {
+  id: string
+  full_name: string
+  employee_code: string
+  department: string | null
+}
+
+export type WorkforceAlertType =
+  | 'absent_today'
+  | 'late_today'
+  | 'missing_checkout'
+  | 'stale_requests'
+  | 'documents_expired'
+  | 'documents_expiring'
+  | 'pending_permissions'
+  | 'overtime_running'
+
+/** Management dashboard: today's live workforce picture (company-local day). */
+export type Workforce = {
+  date: string
+  now: string
+  stats: {
+    workforce: number
+    expected_today: number
+    present_now: number
+    checked_in: number
+    checked_out: number
+    on_leave: number
+    absent: number
+    not_arrived: number
+    late: number
+    late_minutes: number
+  }
+  shift: {
+    name: string
+    start: string
+    end: string
+    grace_minutes: number
+    phase: 'off_day' | 'before' | 'in_progress' | 'ended'
+    is_working_day: boolean
+    progress: number
+    attendance_rate: number | null
+    still_inside_after_end: number
+  }
+  departments: {
+    id: string | null
+    name: string | null
+    total: number
+    present: number
+    on_leave: number
+    absent: number
+    not_arrived: number
+  }[]
+  late_list: (WorkforcePerson & { check_in: string | null; late_minutes: number })[]
+  absent_list: WorkforcePerson[]
+  overtime: {
+    today_minutes: number
+    month_minutes: number
+    month_employees: number
+    multiplier: number
+    top: (WorkforcePerson & { minutes: number })[]
+  }
+  alerts: { type: WorkforceAlertType; level: 'danger' | 'warning' | 'info'; count: number; to: string }[]
 }

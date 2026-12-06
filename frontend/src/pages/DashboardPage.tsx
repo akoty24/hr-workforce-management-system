@@ -4,23 +4,41 @@ import type { Dashboard, EmployeeDocument, LeaveBalance, LeaveRequest, UpcomingH
 import { Link } from '../router'
 import { Icon } from '../components/icons'
 import { ErrorText, PageHead, Person, StatusBadge } from '../components/ui'
-import { dateRange, formatDate } from '../format'
+import { dateRange, formatDate, formatDuration, formatTime } from '../format'
+import { AbsenceLatenessPanel, AlertsPanel, DepartmentsPanel, OvertimePanel, ShiftPanel } from '../components/WorkforcePanels'
 import { tr } from '../i18n'
 
 export function DashboardPage({ user }: { user: User }) {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [tick, setTick] = useState(0)
+  const refresh = () => setTick((t) => t + 1)
+
   useEffect(() => {
     let active = true
     api
       .dashboard()
-      .then((d) => active && setDashboard(d))
+      .then((d) => {
+        if (!active) return
+        setDashboard(d)
+        setError(null)
+      })
       .catch((e) => active && setError(errorMessage(e)))
     return () => {
       active = false
     }
-  }, [])
+  }, [tick])
+
+  // Management view is live: refresh every minute while the tab is visible.
+  const live = dashboard?.role === 'overview'
+  useEffect(() => {
+    if (!live) return
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') refresh()
+    }, 60_000)
+    return () => window.clearInterval(id)
+  }, [live])
 
   const greeting = tr('Welcome, {1}', { 1: user.name.split(' ')[0] })
 
@@ -29,15 +47,67 @@ export function DashboardPage({ user }: { user: User }) {
 
   if (dashboard.role === 'overview') {
     const s = dashboard.stats
+    const w = dashboard.workforce
     return (
       <>
-        <PageHead title={greeting} subtitle={tr("Here is what is happening in your company today.")} />
+        <PageHead
+          title={greeting}
+          subtitle={tr("{1} · updated {2}", { 1: formatDate(w.date), 2: formatTime(w.now) })}
+          actions={
+            <button type="button" className="secondary" onClick={refresh}>
+              {tr("Refresh")}
+            </button>
+          }
+        />
         <div className="stats">
-          <Stat label={tr("Active employees")} value={s.employees_active} hint={tr("{1} total", { 1: s.employees_total })} to="/employees" />
-          <Stat label={tr("Departments")} value={s.departments} to="/departments" />
-          <Stat label={tr("Pending leave requests")} value={s.pending_requests} highlight={s.pending_requests > 0} to="/leave" />
-          <Stat label={tr("Pending permissions")} value={s.pending_permissions} highlight={s.pending_permissions > 0} to="/permissions" />
-          <Stat label={tr("On leave today")} value={s.on_leave_today} to="/leave" />
+          <Stat
+            label={tr("Total employees")}
+            value={w.stats.workforce}
+            hint={tr("{1} expected today · {2} on leave", { 1: w.stats.expected_today, 2: w.stats.on_leave })}
+            to="/employees"
+          />
+          <Stat
+            label={tr("In the factory now")}
+            value={w.stats.present_now}
+            hint={tr("{1} checked in · {2} left", { 1: w.stats.checked_in, 2: w.stats.checked_out })}
+            to="/attendance"
+          />
+          <Stat
+            label={tr("Absent")}
+            value={w.stats.absent}
+            hint={w.stats.not_arrived > 0 ? tr("{1} not arrived yet", { 1: w.stats.not_arrived }) : undefined}
+            tone={w.stats.absent > 0 ? 'danger' : undefined}
+            to="/attendance"
+          />
+          <Stat
+            label={tr("Late")}
+            value={w.stats.late}
+            hint={w.stats.late > 0 ? tr("{1} in total", { 1: formatDuration(w.stats.late_minutes) }) : undefined}
+            highlight={w.stats.late > 0}
+            to="/attendance"
+          />
+          <Stat
+            label={tr("Overtime this month")}
+            display={formatDuration(w.overtime.month_minutes)}
+            hint={tr("{1} today", { 1: formatDuration(w.overtime.today_minutes) })}
+            to="/payroll"
+          />
+          <Stat
+            label={tr("Pending leave requests")}
+            value={s.pending_requests}
+            hint={tr("{1} permissions", { 1: s.pending_permissions })}
+            highlight={s.pending_requests > 0}
+            to="/leave"
+          />
+        </div>
+        <AlertsPanel alerts={w.alerts} />
+        <div className="grid-2 section">
+          <ShiftPanel workforce={w} />
+          <DepartmentsPanel departments={w.departments} />
+        </div>
+        <div className="grid-2 section">
+          <AbsenceLatenessPanel workforce={w} />
+          <OvertimePanel overtime={w.overtime} />
         </div>
         <div className="grid-2">
           <RequestList title={tr("Waiting for your decision")} requests={dashboard.pending_requests} empty={tr("No pending requests.")} />
@@ -166,10 +236,27 @@ function Holidays({ holidays }: { holidays: UpcomingHoliday[] }) {
   )
 }
 
-function Stat({ label, value, hint, to, highlight }: { label: string; value: number; hint?: string; to: string; highlight?: boolean }) {
+function Stat({
+  label,
+  value,
+  display,
+  hint,
+  to,
+  highlight,
+  tone,
+}: {
+  label: string
+  value?: number
+  /** Preformatted value (e.g. a duration) instead of a number. */
+  display?: string
+  hint?: string
+  to: string
+  highlight?: boolean
+  tone?: 'danger'
+}) {
   return (
-    <Link to={to} className={`card stat ${highlight ? 'highlight' : ''}`}>
-      <div className="stat-value">{value}</div>
+    <Link to={to} className={`card stat ${highlight ? 'highlight' : ''} ${tone === 'danger' ? 'stat-danger' : ''}`}>
+      <div className="stat-value">{display ?? value}</div>
       <div className="stat-label">{label}</div>
       {hint && <div className="muted small">{hint}</div>}
     </Link>
